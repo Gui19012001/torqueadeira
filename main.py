@@ -783,6 +783,40 @@ class OpenProtocolClient:
         self.log(f"Assinando resultado de aperto MID 0060 REV {rev}")
         self._send_mid("0060", rev)
 
+    def _bind_ethernet(self, sock):
+        # Bind only this TCP socket, never the entire Android process.
+        if platform != "android":
+            return
+        from jnius import autoclass
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        context = autoclass("android.content.Context")
+        caps_class = autoclass("android.net.NetworkCapabilities")
+        pfd_class = autoclass("android.os.ParcelFileDescriptor")
+        cm = activity.getSystemService(context.CONNECTIVITY_SERVICE)
+        seen = []
+        candidates = []
+        for net in cm.getAllNetworks():
+            caps = cm.getNetworkCapabilities(net)
+            props = cm.getLinkProperties(net)
+            if caps is None or props is None:
+                continue
+            iface = str(props.getInterfaceName())
+            seen.append(iface)
+            if caps.hasTransport(caps_class.TRANSPORT_ETHERNET):
+                candidates.append((iface, net))
+        if not candidates:
+            raise OSError("Ethernet indisponivel no Android; interfaces: " + ", ".join(seen))
+        candidates.sort(key=lambda item: item[0] != "eth0")
+        iface, net = candidates[0]
+        # fromFd duplicates the descriptor; closing the duplicate preserves
+        # the original Python socket and its per-socket network binding.
+        pfd = pfd_class.fromFd(sock.fileno())
+        try:
+            net.bindSocket(pfd.getFileDescriptor())
+        finally:
+            pfd.close()
+        self.log("PF6000: socket vinculado a Ethernet " + iface)
+
     def _connect_once(self) -> bool:
         with self.lock:
             ip = self.ip
@@ -790,10 +824,12 @@ class OpenProtocolClient:
             self.reconnecting = True
             self.last_error = ""
         self.emit("status", self.status_snapshot())
+        sock = None
         try:
             self.log(f"Conectando no PF6000 {ip}:{port}...")
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(4)
+            self._bind_ethernet(sock)
             sock.connect((ip, int(port)))
             sock.settimeout(1)
             with self.lock:
@@ -801,7 +837,7 @@ class OpenProtocolClient:
                 self.connected_tcp = True
                 self.connected_open = False
                 self.reconnecting = False
-            self.log("TCP CONECTADO.")
+            self.log(f"TCP CONECTADO. IP local: {sock.getsockname()[0]}")
             self.emit("status", self.status_snapshot())
             self._send_mid("0001", "006")
             return True
@@ -812,6 +848,11 @@ class OpenProtocolClient:
                 self.reconnecting = False
                 self.last_error = str(e)
             self.log(f"Falha ao conectar: {e}")
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
             self._close_socket()
             return False
 
