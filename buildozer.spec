@@ -7,14 +7,14 @@ source.dir = .
 source.include_exts = py,kv,png,jpg,jpeg,json,txt,env,zpl,xml
 source.exclude_dirs = .git,.github,__pycache__,bin,.buildozer,venv
 
-version = 0.1.5
+version = 0.1.6
 
 requirements = python3==3.11.5,hostpython3==3.11.5,kivy,pyjnius,openssl,certifi
 
 orientation = landscape
 fullscreen = 0
 
-android.permissions = INTERNET
+android.permissions = INTERNET, ACCESS_NETWORK_STATE
 android.api = 34
 android.minapi = 24
 android.ndk = 25b
