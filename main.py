@@ -1551,8 +1551,6 @@ class TorquePF6000App(App):
 
         scroll.add_widget(inner)
         content.add_widget(scroll)
-        btn_sync = StyledButton(text="Conta Supabase (manutenção)", size_hint_y=None, height=dp(38))
-        content.add_widget(btn_sync)
 
         row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
         btn_save = StyledButton(text="Salvar", primary=True)
@@ -1568,7 +1566,6 @@ class TorquePF6000App(App):
 
         popup = Popup(title="Configurações", content=content, size_hint=(0.94, 0.94))
 
-        btn_sync.bind(on_release=lambda *_: (popup.dismiss(), Clock.schedule_once(lambda dt: self._login_sync(), 0.3)))
         btn_save.bind(on_release=lambda *_: (self.save_config_from_popup(), popup.dismiss()))
         btn_detect.bind(on_release=lambda *_: self.detect_usb_from_popup())
         btn_test.bind(on_release=lambda *_: self.test_print_from_popup())
@@ -1700,25 +1697,6 @@ class TorquePF6000App(App):
     def _sync_msg(self, msg):
         self.lbl_sync.text = msg
         self.add_log(msg)
-
-    def _login_sync(self):
-        box = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
-        email = TextInput(text='torqueadeira.mola@iberoequipamentos.com.br', multiline=False)
-        senha = TextInput(hint_text='Senha da conta Supabase', password=True, multiline=False)
-        box.add_widget(email)
-        box.add_widget(senha)
-        btn = StyledButton(text='Autenticar', size_hint_y=None, height=dp(48))
-        box.add_widget(btn)
-        popup = Popup(title='Conta da torqueadeira', content=box, size_hint=(0.85,0.65))
-        def entrar(*_):
-            if not email.text.strip() or not senha.text:
-                return
-            self.sync.login(email.text, senha.text)
-            senha.text = ''
-            popup.dismiss()
-            self.lbl_sync.text = 'SUPABASE: conta informada; envio na próxima tentativa'
-        btn.bind(on_release=entrar)
-        self._mostrar_modal(popup)
 
     def _arquivar_ciclo_pendente(self, motivo):
         # Mantém evidência das tentativas sem enviar ciclo incompleto como aprovado.
