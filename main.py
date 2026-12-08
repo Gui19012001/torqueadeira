@@ -1071,8 +1071,8 @@ class PCard(RoundedPanel):
     def __init__(self, ponto: str, on_select, **kwargs):
         super().__init__(
             orientation='vertical',
-            padding=[dp(12), dp(10), dp(12), dp(10)],
-            spacing=dp(3),
+            padding=[dp(6), dp(3), dp(6), dp(3)],
+            spacing=dp(1),
             bg=CARD_BG,
             border=CARD_BORDER,
             radius=18,
@@ -1087,49 +1087,21 @@ class PCard(RoundedPanel):
         self._build()
 
     def _build(self):
-        self.lbl_pos = Label(
-            text=self.ponto,
-            font_size='24sp',
-            bold=True,
-            halign='left',
-            valign='middle',
-            size_hint_y=None,
-            height=dp(30),
-            color=TEXT_DARK,
-        )
-        self.lbl_pos.bind(size=lambda w, s: setattr(w, 'text_size', s))
-        self.add_widget(self.lbl_pos)
-
-        self.lbl_status = Label(
-            text='AGUARDANDO',
-            font_size='12sp',
-            bold=True,
-            halign='left',
-            valign='middle',
-            size_hint_y=None,
-            height=dp(22),
-            color=TEXT_MUTED,
-        )
-        self.lbl_status.bind(size=lambda w, s: setattr(w, 'text_size', s))
-        self.add_widget(self.lbl_status)
-
-        self.lbl_torque = Label(text='Torque:', font_size='12sp', halign='left', valign='middle', size_hint_y=None, height=dp(22), color=TEXT_DARK)
-        self.lbl_torque.bind(size=lambda w, s: setattr(w, 'text_size', s))
-        self.add_widget(self.lbl_torque)
-
-        self.lbl_angulo = Label(text='Ângulo:', font_size='12sp', halign='left', valign='middle', size_hint_y=None, height=dp(22), color=TEXT_DARK)
-        self.lbl_angulo.bind(size=lambda w, s: setattr(w, 'text_size', s))
-        self.add_widget(self.lbl_angulo)
-
-        self.lbl_info = Label(text='Tentativas: 0 | NOK: 0', font_size='9sp', halign='left', valign='middle', size_hint_y=None, height=dp(17), color=TEXT_MUTED)
-        self.lbl_info.bind(size=lambda w, s: setattr(w, 'text_size', s))
-        self.add_widget(self.lbl_info)
-
-        self.lbl_time = Label(text='', font_size='8sp', halign='left', valign='middle', size_hint_y=None, height=dp(14), color=TEXT_MUTED)
-        self.lbl_time.bind(size=lambda w, s: setattr(w, 'text_size', s))
-        self.add_widget(self.lbl_time)
-
-        self.btn = StyledButton(text=f'Selecionar {self.ponto}', primary=False, size_hint_y=None, height=dp(30), font_size='10sp')
+        def lab(text, font, weight=1, bold=False):
+            w = Label(text=text, font_size=font, bold=bold, halign="left",
+                      valign="middle", size_hint_y=weight, color=TEXT_DARK,
+                      shorten=True)
+            w.bind(size=lambda obj, v: setattr(obj, "text_size", v))
+            self.add_widget(w)
+            return w
+        self.lbl_pos = lab(self.ponto, "18sp", 1.1, True)
+        self.lbl_status = lab("AGUARDANDO", "10sp", 0.9, True)
+        self.lbl_torque = lab("Torque:", "14sp", 1.2, True)
+        self.lbl_angulo = lab("Ângulo:", "11sp", 0.9)
+        self.lbl_info = lab("Tentativas: 0 | NOK: 0", "10sp", 0.8)
+        self.lbl_time = Label(text="")
+        self.btn = StyledButton(text="Selecionar", primary=False, size_hint_y=1,
+                                font_size="10sp")
         self.btn.bind(on_release=lambda *_: self.on_select(self.ponto))
         self.add_widget(self.btn)
 
@@ -1197,12 +1169,8 @@ class TorquePF6000App(App):
         self.ciclo_tentativas = []
         self.ciclo_salvo = False
 
-        # Scroll principal: em tablet menor dá para rolar a tela sem deformar layout.
-        self.main_scroll = ScrollView(do_scroll_x=False, do_scroll_y=True, bar_width=dp(8))
-        self.root_box = BoxLayout(orientation="vertical", padding=[dp(12), dp(10), dp(12), dp(14)], spacing=dp(8), size_hint_y=None)
-        self.root_box.bind(minimum_height=self.root_box.setter("height"))
-        self.main_scroll.add_widget(self.root_box)
-
+        self.modal_aberto = False
+        self.root_box = BoxLayout(orientation="vertical", padding=dp(6), spacing=dp(4))
         self._build_top()
         self._build_cards()
         self._build_bottom_log()
@@ -1210,37 +1178,43 @@ class TorquePF6000App(App):
 
         Clock.schedule_interval(self._poll_events, 0.1)
         self._refresh_all()
-        return self.main_scroll
+        Clock.schedule_interval(self._manter_foco_serie, 0.5)
+        Clock.schedule_once(self._manter_foco_serie, 0.3)
+        return self.root_box
 
     def _build_top(self):
-        header = GradientPanel(orientation="horizontal", size_hint_y=None, height=dp(74), padding=dp(14), spacing=dp(10), radius=20)
+        header = GradientPanel(orientation="horizontal", size_hint_y=None, height=dp(48), padding=dp(6), spacing=dp(6), radius=12)
         title_box = BoxLayout(orientation="vertical", spacing=dp(2))
-        lbl_title = Label(text="Controle de Torque Mola - PF6000", font_size="22sp", bold=True, halign="left", valign="middle", color=TEXT_LIGHT)
+        lbl_title = Label(text="Controle de Torque Mola - PF6000", font_size="17sp", bold=True, halign="left", valign="middle", color=TEXT_LIGHT)
         lbl_title.bind(size=lambda w, s: setattr(w, "text_size", s))
         title_box.add_widget(lbl_title)
         self.lbl_msg = Label(text="Aguardando conexão.", font_size="12sp", halign="left", valign="middle", color=(0.92, 0.96, 1, 1))
         self.lbl_msg.bind(size=lambda w, s: setattr(w, "text_size", s))
         title_box.add_widget(self.lbl_msg)
         header.add_widget(title_box)
-        btn_cfg = StyledButton(text="CONFIG", primary=False, size_hint_x=None, width=dp(130), height=dp(44), font_size="13sp")
+        btn_cfg = StyledButton(text="CONFIG", primary=False, size_hint_x=None, width=dp(84), height=dp(34), font_size="12sp")
         btn_cfg.bind(on_release=lambda *_: self.open_config_popup())
         header.add_widget(btn_cfg)
         self.root_box.add_widget(header)
 
         # Somente número de série/rastreio na tela principal. OP fica em branco internamente.
-        data_card = RoundedPanel(orientation="vertical", bg=CARD_BG, border=CARD_BORDER, radius=18, size_hint_y=None, height=dp(82), padding=dp(10), spacing=dp(5))
-        lbl_serie = Label(text="Nº Série / Rastreio", font_size="11sp", color=TEXT_MUTED, halign="left", size_hint_y=None, height=dp(18))
+        data_card = RoundedPanel(orientation="horizontal", bg=CARD_BG, border=CARD_BORDER, radius=12, size_hint_y=None, height=dp(42), padding=dp(4), spacing=dp(6))
+        lbl_serie = Label(text="Nº SÉRIE", font_size="13sp", bold=True, color=TEXT_MUTED, halign="center", valign="middle", size_hint_x=None, width=dp(80))
         lbl_serie.bind(size=lambda w, s: setattr(w, "text_size", s))
         data_card.add_widget(lbl_serie)
-        self.in_serie = StyledInput("Bipe ou digite a série", navy=False, input_type="text")
+        self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="managed", unfocus_on_touch=False)
+        self.in_serie.bind(on_text_validate=self._serie_validada)
+        btn_teclado = StyledButton(text="DIGITAR", primary=False, size_hint_x=None, width=dp(76), font_size="11sp")
+        btn_teclado.bind(on_release=lambda *_: self._digitar_serie())
         # Texto do número de série é desenhado manualmente em preto pela classe StyledInput.
         data_card.add_widget(self.in_serie)
+        data_card.add_widget(btn_teclado)
 
         # Compatibilidade com as rotinas de CSV antigas que ainda leem self.in_op.text.
         self.in_op = TextInput(text="", multiline=False, opacity=0, size_hint=(None, None), size=(0, 0))
         self.root_box.add_widget(data_card)
 
-        status_row = GridLayout(cols=5, size_hint_y=None, height=dp(66), spacing=dp(8))
+        status_row = GridLayout(cols=5, size_hint_y=None, height=dp(42), spacing=dp(4))
         self.lbl_tcp = self._metric("TCP", "OFF")
         self.lbl_open = self._metric("Open Protocol", "OFF")
         self.lbl_mid = self._metric("MID", "-")
@@ -1249,44 +1223,38 @@ class TorquePF6000App(App):
         for w in [self.lbl_tcp, self.lbl_open, self.lbl_mid, self.lbl_pos, self.lbl_geral]:
             status_row.add_widget(w)
         self.root_box.add_widget(status_row)
-        self.lbl_sync = Label(text='SUPABASE: autenticação necessária', color=TEXT_DARK, size_hint_y=None, height=dp(32), font_size='13sp')
-        self.root_box.add_widget(self.lbl_sync)
-        btn_sync = StyledButton(text='AUTENTICAR SUPABASE', size_hint_y=None, height=dp(40))
+        sync_row = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(5))
+        self.lbl_sync = Label(text='SUPABASE: autenticação necessária', color=TEXT_DARK, font_size='11sp', halign='left', valign='middle', shorten=True)
+        self.lbl_sync.bind(size=lambda w, v: setattr(w, 'text_size', v))
+        sync_row.add_widget(self.lbl_sync)
+        btn_sync = StyledButton(text='LOGIN SUPABASE', size_hint_x=None, width=dp(132), font_size='11sp')
         btn_sync.bind(on_release=lambda *_: self._login_sync())
-        self.root_box.add_widget(btn_sync)
+        sync_row.add_widget(btn_sync)
+        self.root_box.add_widget(sync_row)
 
     def _metric(self, title: str, value: str) -> BoxLayout:
-        b = RoundedPanel(orientation="vertical", padding=dp(8), bg=CARD_BG, border=CARD_BORDER, radius=16)
+        b = RoundedPanel(orientation="vertical", padding=dp(3), bg=CARD_BG, border=CARD_BORDER, radius=10)
         t = Label(text=title, font_size="10sp", color=TEXT_MUTED, size_hint_y=0.35, halign="left", valign="middle")
         t.bind(size=lambda w, s: setattr(w, "text_size", s))
         b.add_widget(t)
-        lab = Label(text=value, font_size="17sp", bold=True, color=TEXT_DARK, size_hint_y=0.65, halign="left", valign="middle")
+        lab = Label(text=value, font_size="13sp", bold=True, color=TEXT_DARK, size_hint_y=0.65, halign="left", valign="middle")
         lab.bind(size=lambda w, s: setattr(w, "text_size", s))
         b.value_label = lab  # type: ignore
         b.add_widget(lab)
         return b
 
     def _build_cards(self):
-        lbl = Label(text="Pontos de aperto", font_size="19sp", bold=True, color=TEXT_DARK, halign="left", valign="middle", size_hint_y=None, height=dp(30))
-        lbl.bind(size=lambda w, s: setattr(w, "text_size", s))
-        self.root_box.add_widget(lbl)
-
-        self.cards: Dict[str, PCard] = {}
-        cards_wrap = BoxLayout(orientation="vertical", spacing=dp(10), size_hint_y=None, height=(PCard.CARD_H * 2 + dp(10)))
-
-        for row_points in (POSICOES[:4], POSICOES[4:]):
-            row = BoxLayout(orientation="horizontal", spacing=dp(10), size_hint_y=None, height=PCard.CARD_H)
-            for p in row_points:
-                card = PCard(p, on_select=self.select_position)
-                card.size_hint_x = 1
-                self.cards[p] = card
-                row.add_widget(card)
-            cards_wrap.add_widget(row)
-
+        self.cards = {}
+        cards_wrap = GridLayout(cols=4, rows=2, spacing=dp(4))
+        for p in POSICOES:
+            card = PCard(p, on_select=self.select_position)
+            card.size_hint = (1, 1)
+            self.cards[p] = card
+            cards_wrap.add_widget(card)
         self.root_box.add_widget(cards_wrap)
 
     def _build_bottom_log(self):
-        row = GridLayout(cols=4, size_hint_y=None, height=dp(46), spacing=dp(8))
+        row = GridLayout(cols=5, size_hint_y=None, height=dp(36), spacing=dp(4))
         self.btn_connect = StyledButton(text="Conectar", primary=True, font_size="13sp")
         self.btn_connect.bind(on_release=lambda *_: self.connect())
         row.add_widget(self.btn_connect)
@@ -1301,12 +1269,58 @@ class TorquePF6000App(App):
         row.add_widget(btn_print)
         self.root_box.add_widget(row)
 
-        log_panel = RoundedPanel(orientation="vertical", bg=(0.98, 0.99, 1, 1), border=CARD_BORDER, radius=16, size_hint_y=None, height=dp(76), padding=dp(8))
-        self.log_label = Label(text="", font_size="10sp", color=TEXT_MUTED, halign="left", valign="top")
-        self.log_label.bind(size=lambda w, s: setattr(w, "text_size", s))
-        log_panel.add_widget(self.log_label)
-        self.root_box.add_widget(log_panel)
-        self.logs: List[str] = []
+        btn_logs = StyledButton(text="Logs", primary=False, font_size="12sp")
+        btn_logs.bind(on_release=lambda *_: self._abrir_logs())
+        row.add_widget(btn_logs)
+        self.log_label = Label(text="", font_size="12sp", color=TEXT_MUTED, halign="left", valign="top")
+        self.log_label.bind(size=lambda w, v: setattr(w, "text_size", v))
+        self.logs = []
+
+    def _mostrar_modal(self, popup):
+        self.modal_aberto = True
+        self.in_serie.focus = False
+        def fechar(*_):
+            self.modal_aberto = False
+            Clock.schedule_once(self._manter_foco_serie, 0.2)
+        popup.bind(on_dismiss=fechar)
+        popup.open()
+
+    def _abrir_logs(self):
+        label = Label(text="\n".join(self.logs), halign="left", valign="top", font_size="12sp")
+        label.bind(size=lambda w, v: setattr(w, "text_size", v))
+        popup = Popup(title="Últimos eventos", content=label, size_hint=(0.9,0.8))
+        self._mostrar_modal(popup)
+
+    def _manter_foco_serie(self, *_):
+        if not self.modal_aberto and not self.in_serie.readonly and not self.ciclo_em_reset:
+            if not self.in_serie.focus:
+                self.in_serie.focus = True
+            self.in_serie.hide_keyboard()
+
+    def _serie_validada(self, *_):
+        self.in_serie.text = self.in_serie.text.strip()
+        if re.fullmatch(r'[A-Za-z0-9]{1,40}', self.in_serie.text):
+            self.set_msg("Série lida. Aguardando aperto.")
+        else:
+            self.set_msg("Bipe uma série válida.")
+        Clock.schedule_once(self._manter_foco_serie, 0)
+
+    def _digitar_serie(self):
+        if self.in_serie.readonly:
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
+        campo = TextInput(text=self.in_serie.text, multiline=False)
+        box.add_widget(campo)
+        btn = StyledButton(text="Confirmar", size_hint_y=None, height=dp(42))
+        box.add_widget(btn)
+        popup = Popup(title="Digitar número de série", content=box, size_hint=(0.75,0.55))
+        def confirmar(*_):
+            self.in_serie.text = campo.text.strip()
+            popup.dismiss()
+            self._serie_validada()
+        btn.bind(on_release=confirmar)
+        campo.bind(on_text_validate=confirmar)
+        self._mostrar_modal(popup)
 
     def open_config_popup(self):
         content = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
@@ -1389,7 +1403,7 @@ class TorquePF6000App(App):
         btn_test.bind(on_release=lambda *_: self.test_print_from_popup())
         btn_close.bind(on_release=lambda *_: popup.dismiss())
 
-        popup.open()
+        self._mostrar_modal(popup)
 
     def _popup_text(self, widget_attr: str, stored_attr: str, default: str = "") -> str:
         obj = getattr(self, widget_attr, None)
@@ -1533,7 +1547,7 @@ class TorquePF6000App(App):
             popup.dismiss()
             self.lbl_sync.text = 'SUPABASE: conta informada; envio na próxima tentativa'
         btn.bind(on_release=entrar)
-        popup.open()
+        self._mostrar_modal(popup)
 
     def reset_cycle(self, clear_history: bool = False):
         if self.ciclo_serie and not self.ciclo_salvo:
@@ -1545,6 +1559,7 @@ class TorquePF6000App(App):
         self.ciclo_salvo = False
         self.in_serie.readonly = False
         self.in_serie.text = ""
+        Clock.schedule_once(self._manter_foco_serie, 0.1)
         self.posicoes = {p: PState() for p in POSICOES}
         self.current_idx = 0
         self.ciclo_em_reset = False
