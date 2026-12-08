@@ -11,6 +11,8 @@
 #   requirements = python3,kivy,pyjnius
 
 import csv
+import json
+import math
 import uuid
 import math
 from torque_sync import TorqueSync
@@ -1113,6 +1115,12 @@ class PCard(RoundedPanel):
             status_color = (1, 1, 1, 1)
             main_text = (1, 1, 1, 1)
             muted = (0.88, 1, 0.92, 1)
+        elif state.status == 'ACIMA DO LIMITE':
+            bg = CURRENT_BLUE
+            border = CURRENT_BORDER
+            status_color = (0.35, 0.88, 1.0, 1)
+            main_text = TEXT_LIGHT
+            muted = (0.86, 0.92, 0.98, 1)
         elif state.status == 'AGUARDANDO RETESTE':
             bg = (1.00, 0.96, 0.78, 1)
             border = WARNING
@@ -1225,12 +1233,9 @@ class TorquePF6000App(App):
             status_row.add_widget(w)
         self.root_box.add_widget(status_row)
         sync_row = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(5))
-        self.lbl_sync = Label(text='SUPABASE: autenticação necessária', color=TEXT_DARK, font_size='11sp', halign='left', valign='middle', shorten=True)
+        self.lbl_sync = Label(text='SUPABASE: sincronização automática', color=TEXT_DARK, font_size='11sp', halign='left', valign='middle', shorten=True)
         self.lbl_sync.bind(size=lambda w, v: setattr(w, 'text_size', v))
         sync_row.add_widget(self.lbl_sync)
-        btn_sync = StyledButton(text='LOGIN SUPABASE', size_hint_x=None, width=dp(132), font_size='11sp')
-        btn_sync.bind(on_release=lambda *_: self._login_sync())
-        sync_row.add_widget(btn_sync)
         self.root_box.add_widget(sync_row)
 
     def _metric(self, title: str, value: str) -> BoxLayout:
@@ -1404,6 +1409,8 @@ class TorquePF6000App(App):
 
         scroll.add_widget(inner)
         content.add_widget(scroll)
+        btn_sync = StyledButton(text="Conta Supabase (manutenção)", size_hint_y=None, height=dp(38))
+        content.add_widget(btn_sync)
 
         row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
         btn_save = StyledButton(text="Salvar", primary=True)
@@ -1419,6 +1426,7 @@ class TorquePF6000App(App):
 
         popup = Popup(title="Configurações", content=content, size_hint=(0.94, 0.94))
 
+        btn_sync.bind(on_release=lambda *_: (popup.dismiss(), Clock.schedule_once(lambda dt: self._login_sync(), 0.3)))
         btn_save.bind(on_release=lambda *_: (self.save_config_from_popup(), popup.dismiss()))
         btn_detect.bind(on_release=lambda *_: self.detect_usb_from_popup())
         btn_test.bind(on_release=lambda *_: self.test_print_from_popup())
@@ -1570,10 +1578,28 @@ class TorquePF6000App(App):
         btn.bind(on_release=entrar)
         self._mostrar_modal(popup)
 
+    def _arquivar_ciclo_pendente(self, motivo):
+        # Mantém evidência das tentativas sem enviar ciclo incompleto como aprovado.
+        arquivo = CSV_DIR / f"ciclo_pendente_{self.ciclo_id}.json"
+        temp = arquivo.with_suffix(".tmp")
+        dados = {"ciclo_id": self.ciclo_id, "serie": self.ciclo_serie,
+                 "motivo": motivo, "data_hora": now_br(),
+                 "pontos": {p: dict(vars(self.posicoes[p])) for p in POSICOES},
+                 "tentativas": self.ciclo_tentativas}
+        with temp.open("w", encoding="utf-8") as f:
+            json.dump(dados, f, ensure_ascii=False, default=str)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, arquivo)
+        self.add_log(f"Ciclo arquivado: {motivo} | {self.ciclo_serie}")
+
     def reset_cycle(self, clear_history: bool = False):
         if self.ciclo_serie and not self.ciclo_salvo:
-            self.set_msg("Ciclo em andamento. Conclua os oito pontos antes de resetar.")
-            return
+            try:
+                self._arquivar_ciclo_pendente("RESET_OPERADOR")
+            except Exception as exc:
+                self.set_msg("Não foi possível arquivar o ciclo: " + str(exc))
+                return
         self.ciclo_id = None
         self.ciclo_serie = None
         self.ciclo_tentativas = []
@@ -1642,14 +1668,18 @@ class TorquePF6000App(App):
 
     def evaluate_status(self, parsed: Dict[str, Any]) -> str:
         status_panel = str(parsed.get("status_geral") or "").upper().strip()
-        if bool(getattr(self, "cfg_panel_status", True)) and status_panel in ("OK", "NOK"):
-            return status_panel
         torque = parsed.get("torque")
-        if torque is None:
+        if not isinstance(torque, (int, float)) or not math.isfinite(torque) or torque <= 0:
             return "SEM LEITURA"
         tmin = safe_float(getattr(self, "cfg_tmin", "0"), 0)
         tmax = safe_float(getattr(self, "cfg_tmax", "9999"), 9999)
-        return "OK" if tmin <= torque <= tmax else "NOK"
+        if torque > tmax:
+            return "ACIMA DO LIMITE"
+        if torque < tmin:
+            return "NOK"
+        if bool(getattr(self, "cfg_panel_status", True)) and status_panel in ("OK", "NOK"):
+            return status_panel
+        return "OK"
 
     def process_result(self, parsed: Dict[str, Any]):
         if self.ciclo_serie is None:
@@ -1686,14 +1716,25 @@ class TorquePF6000App(App):
         self.ciclo_tentativas.append(dict(registro))
         self.save_attempt_csv(registro)
 
-        if status_final == "OK":
-            state.status = "OK"
-            state.ultimo_status = "OK"
-            faltantes = [i for i, nome in enumerate(POSICOES) if self.posicoes[nome].status != "OK"]
+        if status_final in ("OK", "ACIMA DO LIMITE"):
+            state.status = status_final
+            state.ultimo_status = status_final
+            faltantes = [i for i, nome in enumerate(POSICOES) if self.posicoes[nome].status not in ("OK", "ACIMA DO LIMITE")]
             if faltantes:
                 self.current_idx = faltantes[0]
-                self.set_msg(f"{p} aprovado. Próximo: {POSICOES[self.current_idx]}.")
+                self.set_msg(f"{p}: {status_final}. Próximo: {POSICOES[self.current_idx]}.")
             else:
+                if any(self.posicoes[nome].status == "ACIMA DO LIMITE" for nome in POSICOES):
+                    try:
+                        self._arquivar_ciclo_pendente("TORQUE_ACIMA_DO_LIMITE")
+                    except Exception as exc:
+                        self.set_msg("Falha ao arquivar ciclo: " + str(exc))
+                        self._refresh_all()
+                        return
+                    self.ciclo_salvo = True
+                    self.set_msg("8/8 registrados. Torque acima do limite: encaminhar à Qualidade.")
+                    self._refresh_all()
+                    return
                 pontos = {nome: dict(vars(self.posicoes[nome])) for nome in POSICOES}
                 try:
                     self.sync.enqueue(self.ciclo_serie, pontos, self.ciclo_tentativas, self.ciclo_id)
@@ -1841,6 +1882,8 @@ class TorquePF6000App(App):
     def calc_status_geral(self) -> str:
         if all(self.posicoes[p].status == "OK" for p in POSICOES):
             return "OK"
+        if any(self.posicoes[p].status == "ACIMA DO LIMITE" for p in POSICOES):
+            return "ALERTA"
         if any(self.posicoes[p].status == "AGUARDANDO RETESTE" for p in POSICOES):
             return "RETESTE"
         return "PENDENTE"
