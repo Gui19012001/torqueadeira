@@ -1196,11 +1196,15 @@ class TorquePF6000App(App):
         self.root_box.bind(minimum_height=self.root_box.setter("height"))
         self.main_scroll.add_widget(self.root_box)
 
+        self._config_open = False
         self._build_top()
         self._build_cards()
         self._build_bottom_log()
 
         Clock.schedule_interval(self._poll_events, 0.1)
+        self._serial_manual = False
+        Window.bind(on_key_down=self._scan_key_down)
+        Clock.schedule_once(self._restore_serial_focus, 0)
         self._refresh_all()
         return self.main_scroll
 
@@ -1224,9 +1228,14 @@ class TorquePF6000App(App):
         lbl_serie = Label(text="Nº Série / Rastreio", font_size="11sp", color=TEXT_MUTED, halign="left", size_hint_y=None, height=dp(18))
         lbl_serie.bind(size=lambda w, s: setattr(w, "text_size", s))
         data_card.add_widget(lbl_serie)
-        self.in_serie = StyledInput("Bipe ou digite a série", navy=False, input_type="text")
-        # Texto do número de série é desenhado manualmente em preto pela classe StyledInput.
-        data_card.add_widget(self.in_serie)
+        serial_row = BoxLayout(orientation="horizontal", spacing=dp(8), size_hint_y=None, height=dp(48))
+        self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", keyboard_mode="managed", unfocus_on_touch=False)
+        self.in_serie.bind(on_text_validate=self._serial_confirmed)
+        serial_row.add_widget(self.in_serie)
+        btn_keyboard = StyledButton(text="Teclado", primary=False, size_hint_x=None, width=dp(112), font_size="13sp")
+        btn_keyboard.bind(on_release=self._open_serial_keyboard)
+        serial_row.add_widget(btn_keyboard)
+        data_card.add_widget(serial_row)
 
         # Compatibilidade com as rotinas de CSV antigas que ainda leem self.in_op.text.
         self.in_op = TextInput(text="", multiline=False, opacity=0, size_hint=(None, None), size=(0, 0))
@@ -1241,6 +1250,43 @@ class TorquePF6000App(App):
         for w in [self.lbl_tcp, self.lbl_open, self.lbl_mid, self.lbl_pos, self.lbl_geral]:
             status_row.add_widget(w)
         self.root_box.add_widget(status_row)
+
+    def _restore_serial_focus(self, *_):
+        if self._config_open:
+            return
+        self.in_serie.focus = False
+        self.in_serie.keyboard_mode = "managed"
+        self._serial_manual = False
+        self.in_serie.focus = True
+
+    def _open_serial_keyboard(self, *_):
+        if self._config_open or self._serial_manual:
+            return
+        self.in_serie.focus = False
+        self.in_serie.keyboard_mode = "auto"
+        self._serial_manual = True
+        self.in_serie.focus = True
+
+    def _serial_confirmed(self, *_):
+        Clock.schedule_once(self._restore_serial_focus, 0)
+
+    def _scan_key_down(self, window, key, scancode, codepoint, modifiers):
+        # Leitor HID: captura direta sem solicitar teclado virtual ao Android.
+        if self._config_open or self._serial_manual or self.ciclo_em_reset:
+            return False
+        if key in (13, 271):
+            self._serial_confirmed()
+            return True
+        if key == 8:
+            self.in_serie.do_backspace()
+            return True
+        if codepoint and codepoint.isprintable() and not any(m in modifiers for m in ("ctrl", "alt", "meta")):
+            self.in_serie.insert_text(codepoint)
+            return True
+        return False
+
+    def on_resume(self):
+        Clock.schedule_once(self._restore_serial_focus, 0)
 
     def _metric(self, title: str, value: str) -> BoxLayout:
         b = RoundedPanel(orientation="vertical", padding=dp(8), bg=CARD_BG, border=CARD_BORDER, radius=16)
@@ -1296,6 +1342,9 @@ class TorquePF6000App(App):
         self.logs: List[str] = []
 
     def open_config_popup(self):
+        self._config_open = True
+        self.in_serie.focus = False
+        self._serial_manual = False
         content = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
         scroll = ScrollView()
         inner = GridLayout(cols=2, spacing=dp(8), size_hint_y=None)
@@ -1376,7 +1425,12 @@ class TorquePF6000App(App):
         btn_test.bind(on_release=lambda *_: self.test_print_from_popup())
         btn_close.bind(on_release=lambda *_: popup.dismiss())
 
+        popup.bind(on_dismiss=self._config_closed)
         popup.open()
+
+    def _config_closed(self, *_):
+        self._config_open = False
+        Clock.schedule_once(self._restore_serial_focus, 0)
 
     def _popup_text(self, widget_attr: str, stored_attr: str, default: str = "") -> str:
         obj = getattr(self, widget_attr, None)
@@ -1505,6 +1559,7 @@ class TorquePF6000App(App):
             self.historico.clear()
         self.set_msg("Ciclo resetado. Aguardando P1.")
         self._refresh_all()
+        Clock.schedule_once(self._restore_serial_focus, 0)
 
     # -----------------------------------------------------
     # PROCESSAMENTO
@@ -1620,7 +1675,9 @@ class TorquePF6000App(App):
     def auto_reset_after_p8(self):
         if self.ciclo_em_reset:
             self.reset_cycle(clear_history=False)
-            self.set_msg("Novo ciclo iniciado automaticamente. Aguardando P1.")
+            self.in_serie.text = ""
+            Clock.schedule_once(self._restore_serial_focus, 0)
+            self.set_msg("Novo ciclo iniciado automaticamente. Bipe a série.")
 
     # -----------------------------------------------------
     # SALVAR / IMPRIMIR
