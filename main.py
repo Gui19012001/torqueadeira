@@ -966,6 +966,25 @@ class StyledButton(Button):
         self._line.rounded_rectangle = (self.x, self.y, self.width, self.height, self._radius)
 
 
+class KeyboardIconButton(StyledButton):
+    """Icone vetorial: independe de fontes e emojis instalados no tablet."""
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.bind(pos=self._draw_icon, size=self._draw_icon)
+        self._draw_icon()
+
+    def _draw_icon(self, *_):
+        self.canvas.after.clear()
+        x, y = self.center_x - dp(13), self.center_y - dp(8)
+        with self.canvas.after:
+            Color(1, 1, 1, 1)
+            Line(rounded_rectangle=(x, y, dp(26), dp(16), dp(2)), width=1.2)
+            for row in range(2):
+                for col in range(5):
+                    Rectangle(pos=(x + dp(3 + col * 4.2), y + dp(10 - row * 4)), size=(dp(2.5), dp(2)))
+            Rectangle(pos=(x + dp(7), y + dp(2.5)), size=(dp(12), dp(1.6)))
+
+
 class StyledInput(TextInput):
     def __init__(self, hint='', navy=False, **kwargs):
         kwargs.setdefault('multiline', False)
@@ -1213,7 +1232,7 @@ class TorquePF6000App(App):
         data_card.add_widget(lbl_serie)
         self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="managed", unfocus_on_touch=False)
         self.in_serie.bind(on_text_validate=self._serie_validada)
-        btn_teclado = StyledButton(text="DIGITAR", primary=False, size_hint_x=None, width=dp(76), font_size="11sp")
+        btn_teclado = KeyboardIconButton(text="", primary=False, size_hint=(None, None), width=dp(44), height=dp(34))
         btn_teclado.bind(on_release=lambda *_: self._digitar_serie())
         # Texto do número de série é desenhado manualmente em preto pela classe StyledInput.
         data_card.add_widget(self.in_serie)
@@ -1332,11 +1351,11 @@ class TorquePF6000App(App):
         if self.in_serie.readonly:
             return
         box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
-        campo = TextInput(text=self.in_serie.text, multiline=False)
+        campo = TextInput(text=self.in_serie.text, multiline=False, size_hint_y=None, height=dp(44), write_tab=False)
         box.add_widget(campo)
         btn = StyledButton(text="Confirmar", size_hint_y=None, height=dp(42))
         box.add_widget(btn)
-        popup = Popup(title="Digitar número de série", content=box, size_hint=(0.75,0.55))
+        popup = Popup(title="Digitar número de série", content=box, size_hint=(0.85,None), height=dp(160), pos_hint={"top": 0.98})
         def confirmar(*_):
             self.in_serie.text = campo.text.strip()
             campo.focus = False
