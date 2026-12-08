@@ -1202,7 +1202,7 @@ class TorquePF6000App(App):
         lbl_serie = Label(text="Nº SÉRIE", font_size="13sp", bold=True, color=TEXT_MUTED, halign="center", valign="middle", size_hint_x=None, width=dp(80))
         lbl_serie.bind(size=lambda w, s: setattr(w, "text_size", s))
         data_card.add_widget(lbl_serie)
-        self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="managed", unfocus_on_touch=False)
+        self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="auto", unfocus_on_touch=False)
         self.in_serie.bind(on_text_validate=self._serie_validada)
         btn_teclado = StyledButton(text="DIGITAR", primary=False, size_hint_x=None, width=dp(76), font_size="11sp")
         btn_teclado.bind(on_release=lambda *_: self._digitar_serie())
@@ -1295,7 +1295,15 @@ class TorquePF6000App(App):
         if not self.modal_aberto and not self.in_serie.readonly and not self.ciclo_em_reset:
             if not self.in_serie.focus:
                 self.in_serie.focus = True
-            self.in_serie.hide_keyboard()
+                if platform == "android":
+                    try:
+                        from jnius import autoclass
+                        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+                        manager = activity.getSystemService("input_method")
+                        view = activity.getWindow().getDecorView()
+                        manager.hideSoftInputFromWindow(view.getWindowToken(), 0)
+                    except Exception:
+                        pass
 
     def _serie_validada(self, *_):
         self.in_serie.text = self.in_serie.text.strip()
