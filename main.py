@@ -1205,7 +1205,9 @@ class TorquePF6000App(App):
 
         Clock.schedule_interval(self._poll_events, 0.1)
         self._refresh_all()
-        Window.bind(on_key_down=self._capturar_leitor_hid)
+        self._hid_pendente = []
+        self._hid_flush = Clock.create_trigger(self._descarregar_hid, 0)
+        Window.bind(on_key_down=self._capturar_leitor_hid, on_textinput=self._capturar_texto_hid)
         Clock.schedule_interval(self._manter_foco_serie, 0.5)
         Clock.schedule_once(self._manter_foco_serie, 0.3)
         return self.root_box
@@ -1302,6 +1304,7 @@ class TorquePF6000App(App):
         self.logs = []
 
     def _mostrar_modal(self, popup):
+        self._descarregar_hid()
         self.modal_aberto = True
         self.in_serie.focus = False
         def fechar(*_):
@@ -1321,22 +1324,59 @@ class TorquePF6000App(App):
             if not self.in_serie.focus:
                 self.in_serie.focus = True
 
+    def _hid_disponivel(self):
+        return not (self.modal_aberto or self.in_serie.readonly or self.ciclo_em_reset)
+
+    def _descarregar_hid(self, *_):
+        pendentes = self._hid_pendente[:]
+        self._hid_pendente.clear()
+        if self._hid_disponivel() and pendentes:
+            self.in_serie.text = (self.in_serie.text + "".join(pendentes))[:40]
+
+    def _capturar_texto_hid(self, window, texto):
+        if not self._hid_disponivel():
+            return False
+        texto = str(texto or "")
+        # SDL2/Android pode fornecer caracteres somente pelo evento de texto.
+        # Consome as teclas equivalentes pendentes para evitar duplicação.
+        for char in texto:
+            if self._hid_pendente and self._hid_pendente[0] == char:
+                self._hid_pendente.pop(0)
+            if char in "\r\n":
+                self._descarregar_hid()
+                self._serie_validada()
+            elif char.isascii() and char.isalnum():
+                self._descarregar_hid()
+                self.in_serie.text = (self.in_serie.text + char)[:40]
+        return True
+
     def _capturar_leitor_hid(self, window, key, scancode, codepoint, modifiers):
-        # Captura HID diretamente, sem solicitar teclado virtual.
-        if self.modal_aberto or self.in_serie.readonly or self.ciclo_em_reset:
+        if not self._hid_disponivel():
             return False
         if key in (13, 271):
+            self._descarregar_hid()
             self._serie_validada()
             return True
         if key == 8:
+            self._descarregar_hid()
             self.in_serie.text = self.in_serie.text[:-1]
             return True
-        if codepoint and codepoint.isprintable() and not any(
-            m in (modifiers or []) for m in ("ctrl", "alt", "meta")
-        ):
-            if len(self.in_serie.text) < 40:
-                self.in_serie.text += codepoint
-            return True
+        mods = modifiers or []
+        if any(m in mods for m in ("ctrl", "alt", "meta")):
+            return False
+        char = codepoint or ""
+        # Em leitores HID no Android, codepoint pode vir vazio.
+        if not char and isinstance(key, int):
+            if 48 <= key <= 57 or 65 <= key <= 90 or 97 <= key <= 122:
+                char = chr(key)
+                if "shift" in mods:
+                    char = char.upper()
+            elif 256 <= key <= 265:
+                char = str(key - 256)
+        if char and char.isascii() and char.isalnum():
+            self._hid_pendente.append(char)
+            self._hid_flush()
+        # Permite que o SDL emita também on_textinput.
         return False
 
     def _serie_validada(self, *_):
