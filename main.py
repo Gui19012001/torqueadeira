@@ -11,6 +11,9 @@
 #   requirements = python3,kivy,pyjnius
 
 import csv
+import uuid
+import math
+from torque_sync import TorqueSync
 import hashlib
 import os
 import queue
@@ -1189,6 +1192,10 @@ class TorquePF6000App(App):
         self.processed_tightening_ids: set = set()
         self.processed_frame_hash_time: Dict[str, float] = {}
         self.ciclo_em_reset = False
+        self.ciclo_id = None
+        self.ciclo_serie = None
+        self.ciclo_tentativas = []
+        self.ciclo_salvo = False
 
         # Scroll principal: em tablet menor dá para rolar a tela sem deformar layout.
         self.main_scroll = ScrollView(do_scroll_x=False, do_scroll_y=True, bar_width=dp(8))
@@ -1199,6 +1206,7 @@ class TorquePF6000App(App):
         self._build_top()
         self._build_cards()
         self._build_bottom_log()
+        self.sync = TorqueSync(BASE_DIR, Path(__file__).resolve().parent / 'teste.env', lambda msg: Clock.schedule_once(lambda dt: self._sync_msg(msg), 0))
 
         Clock.schedule_interval(self._poll_events, 0.1)
         self._refresh_all()
@@ -1241,6 +1249,11 @@ class TorquePF6000App(App):
         for w in [self.lbl_tcp, self.lbl_open, self.lbl_mid, self.lbl_pos, self.lbl_geral]:
             status_row.add_widget(w)
         self.root_box.add_widget(status_row)
+        self.lbl_sync = Label(text='SUPABASE: autenticação necessária', color=TEXT_DARK, size_hint_y=None, height=dp(32), font_size='13sp')
+        self.root_box.add_widget(self.lbl_sync)
+        btn_sync = StyledButton(text='AUTENTICAR SUPABASE', size_hint_y=None, height=dp(40))
+        btn_sync.bind(on_release=lambda *_: self._login_sync())
+        self.root_box.add_widget(btn_sync)
 
     def _metric(self, title: str, value: str) -> BoxLayout:
         b = RoundedPanel(orientation="vertical", padding=dp(8), bg=CARD_BG, border=CARD_BORDER, radius=16)
@@ -1492,12 +1505,46 @@ class TorquePF6000App(App):
         self.client.start(ip, port, rev0060, rev0062, auto)
 
     def select_position(self, p: str):
+        if self.ciclo_em_reset or self.ciclo_salvo:
+            return
         if p in POSICOES:
             self.current_idx = POSICOES.index(p)
             self.set_msg(f"Posição atual selecionada: {p}")
             self._refresh_all()
 
+    def _sync_msg(self, msg):
+        self.lbl_sync.text = msg
+        self.add_log(msg)
+
+    def _login_sync(self):
+        box = BoxLayout(orientation='vertical', padding=dp(12), spacing=dp(8))
+        email = TextInput(text='torqueadeira.mola@iberoequipamentos.com.br', multiline=False)
+        senha = TextInput(hint_text='Senha da conta Supabase', password=True, multiline=False)
+        box.add_widget(email)
+        box.add_widget(senha)
+        btn = StyledButton(text='Autenticar', size_hint_y=None, height=dp(48))
+        box.add_widget(btn)
+        popup = Popup(title='Conta da torqueadeira', content=box, size_hint=(0.85,0.65))
+        def entrar(*_):
+            if not email.text.strip() or not senha.text:
+                return
+            self.sync.login(email.text, senha.text)
+            senha.text = ''
+            popup.dismiss()
+            self.lbl_sync.text = 'SUPABASE: conta informada; envio na próxima tentativa'
+        btn.bind(on_release=entrar)
+        popup.open()
+
     def reset_cycle(self, clear_history: bool = False):
+        if self.ciclo_serie and not self.ciclo_salvo:
+            self.set_msg("Ciclo em andamento. Conclua os oito pontos antes de resetar.")
+            return
+        self.ciclo_id = None
+        self.ciclo_serie = None
+        self.ciclo_tentativas = []
+        self.ciclo_salvo = False
+        self.in_serie.readonly = False
+        self.in_serie.text = ""
         self.posicoes = {p: PState() for p in POSICOES}
         self.current_idx = 0
         self.ciclo_em_reset = False
@@ -1510,6 +1557,11 @@ class TorquePF6000App(App):
     # PROCESSAMENTO
     # -----------------------------------------------------
     def handle_result_frame(self, frame: str):
+        if self.ciclo_em_reset or self.ciclo_salvo:
+            return
+        if not re.fullmatch(r'[A-Za-z0-9]{1,40}', self.in_serie.text.strip()):
+            self.set_msg('Bipe uma série válida antes do aperto. Resultado não associado.')
+            return
         try:
             parsed = parse_mid0061(
                 frame=frame,
@@ -1564,6 +1616,11 @@ class TorquePF6000App(App):
         return "OK" if tmin <= torque <= tmax else "NOK"
 
     def process_result(self, parsed: Dict[str, Any]):
+        if self.ciclo_serie is None:
+            self.ciclo_serie = self.in_serie.text.strip()
+            self.in_serie.text = self.ciclo_serie
+            self.in_serie.readonly = True
+            self.ciclo_id = str(uuid.uuid4())
         p = POSICOES[self.current_idx]
         state = self.posicoes[p]
         state.tentativas += 1
@@ -1590,16 +1647,27 @@ class TorquePF6000App(App):
             "frame": parsed.get("frame"),
         }
         self.historico.insert(0, registro)
+        self.ciclo_tentativas.append(dict(registro))
         self.save_attempt_csv(registro)
 
         if status_final == "OK":
             state.status = "OK"
             state.ultimo_status = "OK"
-            if self.current_idx < len(POSICOES) - 1:
-                self.current_idx += 1
-                self.set_msg(f"{p} aprovado. Avançou para {POSICOES[self.current_idx]}.")
+            faltantes = [i for i, nome in enumerate(POSICOES) if self.posicoes[nome].status != "OK"]
+            if faltantes:
+                self.current_idx = faltantes[0]
+                self.set_msg(f"{p} aprovado. Próximo: {POSICOES[self.current_idx]}.")
             else:
-                self.set_msg("P8 aprovado. Ciclo finalizado. Imprimindo etiqueta e resetando...")
+                pontos = {nome: dict(vars(self.posicoes[nome])) for nome in POSICOES}
+                try:
+                    self.sync.enqueue(self.ciclo_serie, pontos, self.ciclo_tentativas, self.ciclo_id)
+                except Exception as exc:
+                    self.set_msg("Falha ao salvar ciclo localmente: " + str(exc))
+                    self._refresh_all()
+                    return
+                self.ciclo_salvo = True
+                self.lbl_sync.text = "SUPABASE: ciclo salvo localmente; aguardando envio"
+                self.set_msg("8/8 OK. Ciclo registrado localmente.")
                 self.save_cycle_csv()
                 self.save_cycle_summary_csv()
                 if bool(getattr(self, "cfg_auto_print", False)):
@@ -1707,6 +1775,9 @@ class TorquePF6000App(App):
         self.add_log(f"Resumo acumulado atualizado: {arquivo}")
 
     def print_current_label(self):
+        if not self.ciclo_salvo or self.calc_status_geral() != "OK":
+            self.set_msg("Etiqueta disponível somente após ciclo completo salvo.")
+            return
         copias = safe_int(getattr(self, "cfg_copias", "1"), 1)
         zpl = gerar_zpl_torque(self.in_serie.text, self.posicoes, copias=copias)
 
