@@ -37,6 +37,8 @@ from kivy.graphics.texture import Texture
 from kivy.metrics import dp
 from kivy.properties import StringProperty, BooleanProperty, NumericProperty
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.widget import Widget
 from kivy.uix.button import Button
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.gridlayout import GridLayout
@@ -1210,7 +1212,17 @@ class TorquePF6000App(App):
         Window.bind(on_key_down=self._capturar_leitor_hid, on_textinput=self._capturar_texto_hid)
         Clock.schedule_interval(self._manter_foco_serie, 0.5)
         Clock.schedule_once(self._manter_foco_serie, 0.3)
-        return self.root_box
+        # Botão flutuante ancorado à faixa da série, sem cobrir os pontos P1-P8.
+        self.root_layer = FloatLayout()
+        self.root_layer.add_widget(self.root_box)
+        self._floating_keyboard = KeyboardIconButton(text="", primary=True, size_hint=(None,None), size=(dp(44),dp(34)))
+        self._floating_keyboard.bind(on_release=lambda *_: self._digitar_serie())
+        self.root_layer.add_widget(self._floating_keyboard)
+        def posicionar(*_):
+            self._floating_keyboard.pos = self._keyboard_slot.pos
+        self._keyboard_slot.bind(pos=posicionar, size=posicionar)
+        Clock.schedule_once(posicionar, 0)
+        return self.root_layer
 
     def _build_top(self):
         header = GradientPanel(orientation="horizontal", size_hint_y=None, height=dp(48), padding=dp(6), spacing=dp(6), radius=12)
@@ -1234,11 +1246,10 @@ class TorquePF6000App(App):
         data_card.add_widget(lbl_serie)
         self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="managed", unfocus_on_touch=False)
         self.in_serie.bind(on_text_validate=self._serie_validada)
-        btn_teclado = KeyboardIconButton(text="", primary=False, size_hint=(None, None), width=dp(44), height=dp(34))
-        btn_teclado.bind(on_release=lambda *_: self._digitar_serie())
+        self._keyboard_slot = Widget(size_hint=(None,None), size=(dp(44),dp(34)))
         # Texto do número de série é desenhado manualmente em preto pela classe StyledInput.
         data_card.add_widget(self.in_serie)
-        data_card.add_widget(btn_teclado)
+        data_card.add_widget(self._keyboard_slot)
 
         # Compatibilidade com as rotinas de CSV antigas que ainda leem self.in_op.text.
         self.in_op = TextInput(text="", multiline=False, opacity=0, size_hint=(None, None), size=(0, 0))
@@ -1305,6 +1316,27 @@ class TorquePF6000App(App):
 
     def _mostrar_modal(self, popup):
         self._descarregar_hid()
+        # Config/login também oferecem teclado próprio para o campo escolhido.
+        content = popup.content
+        campos = [w for w in content.walk() if isinstance(w, TextInput) and not w.readonly]
+        if campos and not getattr(popup, "_teclado_proprio", False):
+            selecionado = [campos[0]]
+            def selecionar(w, foco):
+                if foco:
+                    selecionado[0] = w
+            for w in campos:
+                w.bind(focus=selecionar)
+            faixa = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(5))
+            faixa.add_widget(Label(text="Toque no campo e use o teclado", font_size="12sp"))
+            icone = KeyboardIconButton(text="", primary=True, size_hint=(None,None), size=(dp(44),dp(34)))
+            faixa.add_widget(icone)
+            def abrir(*_):
+                alvo = selecionado[0]
+                alvo.focus = False
+                self._teclado_manual(alvo.text, lambda valor: setattr(alvo, "text", valor),
+                                     senha=bool(alvo.password), dentro_modal=True)
+            icone.bind(on_release=abrir)
+            content.add_widget(faixa, index=len(content.children))
         self.modal_aberto = True
         self.in_serie.focus = False
         def fechar(*_):
@@ -1387,25 +1419,76 @@ class TorquePF6000App(App):
             self.set_msg("Bipe uma série válida.")
         Clock.schedule_once(self._manter_foco_serie, 0)
 
-    def _digitar_serie(self):
-        if self.in_serie.readonly:
-            return
-        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
-        campo = TextInput(text=self.in_serie.text, multiline=False, size_hint_y=None, height=dp(44), write_tab=False)
+    def _teclado_manual(self, valor, confirmar, senha=False, dentro_modal=False):
+        # Teclado renderizado pelo próprio APK: funciona mesmo se o Android
+        # desabilitar o IME por detectar um leitor USB como teclado físico.
+        box = BoxLayout(orientation="vertical", padding=dp(6), spacing=dp(4))
+        campo = TextInput(text=str(valor or ""), multiline=False, password=senha,
+                          readonly=True, keyboard_mode="managed", is_focusable=False,
+                          size_hint_y=None, height=dp(38))
         box.add_widget(campo)
-        btn = StyledButton(text="Confirmar", size_hint_y=None, height=dp(42))
-        box.add_widget(btn)
-        popup = Popup(title="Digitar número de série", content=box, size_hint=(0.85,None), height=dp(160), pos_hint={"top": 0.98})
-        def confirmar(*_):
-            self.in_serie.text = campo.text.strip()
-            campo.focus = False
+        shift = [False]
+        linhas = []
+        teclas = []
+        def adicionar(ch):
+            campo.text += ch.upper() if shift[0] else ch
+        for caracteres in ("1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm", "@._-+/,:!?"):
+            row = BoxLayout(spacing=dp(3))
+            for ch in caracteres:
+                b = StyledButton(text=ch, primary=False, size_hint_y=1, font_size="15sp")
+                b.bind(on_release=lambda _, x=ch: adicionar(x))
+                row.add_widget(b)
+                if ch.isalpha():
+                    teclas.append((b, ch))
+            box.add_widget(row)
+        controles = BoxLayout(spacing=dp(4))
+        def maiusculas(*_):
+            shift[0] = not shift[0]
+            for b, ch in teclas:
+                b.text = ch.upper() if shift[0] else ch
+        for texto, acao in (("ABC", maiusculas),
+                            ("Espaço", lambda *_: adicionar(" ")),
+                            ("Apagar", lambda *_: setattr(campo, "text", campo.text[:-1])),
+                            ("Limpar", lambda *_: setattr(campo, "text", ""))):
+            b = StyledButton(text=texto, primary=False, size_hint_y=1, font_size="12sp")
+            b.bind(on_release=acao)
+            controles.add_widget(b)
+        box.add_widget(controles)
+        extra = BoxLayout(spacing=dp(4))
+        for ch in "#$%&*()=;[]{}<>'\"":
+            b = StyledButton(text=ch, primary=False, size_hint_y=1, font_size="12sp")
+            b.bind(on_release=lambda _, x=ch: adicionar(x))
+            extra.add_widget(b)
+        box.add_widget(extra)
+        acoes = BoxLayout(size_hint_y=None, height=dp(38), spacing=dp(5))
+        cancelar = StyledButton(text="Cancelar", primary=False, size_hint_y=1)
+        salvar = StyledButton(text="Confirmar", size_hint_y=1)
+        acoes.add_widget(cancelar)
+        acoes.add_widget(salvar)
+        box.add_widget(acoes)
+        popup = Popup(title="Teclado manual", content=box, size_hint=(0.96,0.96))
+        popup._teclado_proprio = True
+        def concluir(*_):
+            texto = campo.text
+            campo.text = ""
             popup.dismiss()
+            confirmar(texto)
+        cancelar.bind(on_release=lambda *_: popup.dismiss())
+        salvar.bind(on_release=concluir)
+        popup.bind(on_dismiss=lambda *_: setattr(campo, "text", ""))
+        if dentro_modal:
+            popup.open()
+        else:
+            self._mostrar_modal(popup)
+
+    def _digitar_serie(self):
+        if self.in_serie.readonly or self.ciclo_em_reset:
+            return
+        self._descarregar_hid()
+        def confirmar(valor):
+            self.in_serie.text = valor.strip()[:40]
             self._serie_validada()
-        btn.bind(on_release=confirmar)
-        campo.bind(on_text_validate=confirmar)
-        popup.bind(on_dismiss=lambda *_: setattr(campo, "focus", False))
-        self._mostrar_modal(popup)
-        Clock.schedule_once(lambda dt: setattr(campo, "focus", True) if self.modal_aberto and popup.parent else None, 0.2)
+        self._teclado_manual(self.in_serie.text, confirmar)
 
     def open_config_popup(self):
         content = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
