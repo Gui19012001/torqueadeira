@@ -1178,6 +1178,7 @@ class TorquePF6000App(App):
 
         Clock.schedule_interval(self._poll_events, 0.1)
         self._refresh_all()
+        Window.bind(on_key_down=self._capturar_leitor_hid)
         Clock.schedule_interval(self._manter_foco_serie, 0.5)
         Clock.schedule_once(self._manter_foco_serie, 0.3)
         return self.root_box
@@ -1202,7 +1203,7 @@ class TorquePF6000App(App):
         lbl_serie = Label(text="Nº SÉRIE", font_size="13sp", bold=True, color=TEXT_MUTED, halign="center", valign="middle", size_hint_x=None, width=dp(80))
         lbl_serie.bind(size=lambda w, s: setattr(w, "text_size", s))
         data_card.add_widget(lbl_serie)
-        self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="auto", unfocus_on_touch=False)
+        self.in_serie = StyledInput("Bipe a série", navy=False, input_type="text", height=dp(34), padding=[dp(10),dp(5),dp(10),dp(5)], keyboard_mode="managed", unfocus_on_touch=False)
         self.in_serie.bind(on_text_validate=self._serie_validada)
         btn_teclado = StyledButton(text="DIGITAR", primary=False, size_hint_x=None, width=dp(76), font_size="11sp")
         btn_teclado.bind(on_release=lambda *_: self._digitar_serie())
@@ -1295,15 +1296,24 @@ class TorquePF6000App(App):
         if not self.modal_aberto and not self.in_serie.readonly and not self.ciclo_em_reset:
             if not self.in_serie.focus:
                 self.in_serie.focus = True
-                if platform == "android":
-                    try:
-                        from jnius import autoclass
-                        activity = autoclass("org.kivy.android.PythonActivity").mActivity
-                        manager = activity.getSystemService("input_method")
-                        view = activity.getWindow().getDecorView()
-                        manager.hideSoftInputFromWindow(view.getWindowToken(), 0)
-                    except Exception:
-                        pass
+
+    def _capturar_leitor_hid(self, window, key, scancode, codepoint, modifiers):
+        # Captura HID diretamente, sem solicitar teclado virtual.
+        if self.modal_aberto or self.in_serie.readonly or self.ciclo_em_reset:
+            return False
+        if key in (13, 271):
+            self._serie_validada()
+            return True
+        if key == 8:
+            self.in_serie.text = self.in_serie.text[:-1]
+            return True
+        if codepoint and codepoint.isprintable() and not any(
+            m in (modifiers or []) for m in ("ctrl", "alt", "meta")
+        ):
+            if len(self.in_serie.text) < 40:
+                self.in_serie.text += codepoint
+            return True
+        return False
 
     def _serie_validada(self, *_):
         self.in_serie.text = self.in_serie.text.strip()
@@ -1324,11 +1334,14 @@ class TorquePF6000App(App):
         popup = Popup(title="Digitar número de série", content=box, size_hint=(0.75,0.55))
         def confirmar(*_):
             self.in_serie.text = campo.text.strip()
+            campo.focus = False
             popup.dismiss()
             self._serie_validada()
         btn.bind(on_release=confirmar)
         campo.bind(on_text_validate=confirmar)
+        popup.bind(on_dismiss=lambda *_: setattr(campo, "focus", False))
         self._mostrar_modal(popup)
+        Clock.schedule_once(lambda dt: setattr(campo, "focus", True) if self.modal_aberto and popup.parent else None, 0.2)
 
     def open_config_popup(self):
         content = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
