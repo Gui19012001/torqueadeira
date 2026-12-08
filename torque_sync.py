@@ -17,6 +17,12 @@ class TorqueSync:
         self.notify = notify
         self.credentials = None
         self.token = None
+        self.refresh_token = None
+        self.session_file = self.folder / "session.refresh"
+        try:
+            self.refresh_token = self.session_file.read_text(encoding="utf-8").strip() or None
+        except OSError:
+            pass
         self.lock = threading.Lock()
         self.wake = threading.Event()
         cfg = {}
@@ -36,7 +42,24 @@ class TorqueSync:
         with self.lock:
             self.credentials = (email.strip().lower(), password)
             self.token = None
+            self.refresh_token = None
+            self.session_file.unlink(missing_ok=True)
         self.wake.set()
+
+    def _save_session(self, result):
+        refresh = result.get("refresh_token")
+        if not refresh:
+            raise ValueError("Sessao sem token de renovacao")
+        tmp = self.session_file.with_suffix(".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(refresh)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.session_file)
+        self.refresh_token = refresh
+        self.token = result["access_token"]
+        self.credentials = None
 
     def enqueue(self, serie, pontos, tentativas, ciclo_id):
         payload = {"p_ciclo_id": ciclo_id, "p_numero_serie": serie,
@@ -74,27 +97,33 @@ class TorqueSync:
             self.wake.wait(10)
             self.wake.clear()
             paths = sorted(self.folder.glob("*.json"))
-            if not paths:
-                continue
             if not self.url:
                 self.notify("SUPABASE: configuracao ausente | fila: %d" % len(paths))
                 continue
             with self.lock:
-                creds, token = self.credentials, self.token
-            if not creds:
-                self.notify("SUPABASE: autentique a torqueadeira | fila: %d" % len(paths))
+                creds, token, refresh = self.credentials, self.token, self.refresh_token
+            if not creds and not refresh:
+                if paths:
+                    self.notify("SUPABASE: configure a conta em CONFIG | fila: %d" % len(paths))
+                continue
+            if not paths and not creds:
                 continue
             try:
                 if not token:
-                    result = self.request("/auth/v1/token?grant_type=password", {"email":creds[0],"password":creds[1]})
-                    token = result["access_token"]
+                    if creds:
+                        result = self.request("/auth/v1/token?grant_type=password", {"email":creds[0],"password":creds[1]})
+                    else:
+                        result = self.request("/auth/v1/token?grant_type=refresh_token", {"refresh_token":refresh})
                     with self.lock:
-                        if self.credentials != creds:
+                        if self.credentials != creds or self.refresh_token != refresh:
                             continue
-                        self.token = token
+                        self._save_session(result)
+                        token = self.token
+                        creds, refresh = self.credentials, self.refresh_token
+                    self.notify("SUPABASE: sessao autenticada")
                 for path in paths:
                     with self.lock:
-                        if self.credentials != creds:
+                        if self.credentials != creds or self.refresh_token != refresh:
                             break
                     payload = json.loads(path.read_text(encoding="utf-8"))
                     try:
@@ -112,7 +141,8 @@ class TorqueSync:
                         break
             except urllib.error.HTTPError as e:
                 with self.lock:
-                    self.token = None
+                    if self.credentials == creds and self.refresh_token == refresh:
+                        self.token = None
                 self.notify("SUPABASE: acesso ou sessao recusada (HTTP %s) | fila: %d" % (e.code,len(paths)))
             except Exception:
                 self.notify("SUPABASE: indisponivel | fila: %d" % len(paths))
