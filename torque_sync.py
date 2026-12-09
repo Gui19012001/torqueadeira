@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 import urllib.request
 import urllib.error
+import ssl
+import certifi
 
 class TorqueSync:
     def __init__(self, folder, config_file, notify):
@@ -69,7 +71,10 @@ class TorqueSync:
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=20) as response:
+        # Android Python may lack the system CA bundle. Use packaged public CAs.
+        context = ssl.create_default_context(cafile=certifi.where())
+        https = urllib.request.HTTPSHandler(context=context)
+        with urllib.request.build_opener(NoRedirect(), https).open(req, timeout=20) as response:
             return json.loads(response.read())
 
     def run(self):
@@ -99,7 +104,11 @@ class TorqueSync:
                         break
                 except (urllib.error.URLError, TimeoutError, OSError) as e:
                     reason = getattr(e, "reason", e)
-                    self.notify("SUPABASE: falha de conexao (%s) | fila: %d" % (type(reason).__name__, len(list(self.folder.glob("*.json")))))
+                    if isinstance(reason, ssl.SSLCertVerificationError):
+                        detail = str(reason.verify_message)[:150]
+                        self.notify("SUPABASE: SSL %s (%s) | fila: %d" % (reason.verify_code, detail, len(list(self.folder.glob("*.json")))))
+                    else:
+                        self.notify("SUPABASE: falha de conexao (%s) | fila: %d" % (type(reason).__name__, len(list(self.folder.glob("*.json")))))
                     break
                 except Exception as e:
                     self.notify("SUPABASE: ciclo pendente (%s) | fila: %d" % (type(e).__name__, len(list(self.folder.glob("*.json")))))
