@@ -794,40 +794,6 @@ class OpenProtocolClient:
         self.log(f"Assinando resultado de aperto MID 0060 REV {rev}")
         self._send_mid("0060", rev)
 
-    def _bind_ethernet(self, sock):
-        # Bind only this TCP socket, never the entire Android process.
-        if platform != "android":
-            return
-        from jnius import autoclass
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        context = autoclass("android.content.Context")
-        caps_class = autoclass("android.net.NetworkCapabilities")
-        pfd_class = autoclass("android.os.ParcelFileDescriptor")
-        cm = activity.getSystemService(context.CONNECTIVITY_SERVICE)
-        seen = []
-        candidates = []
-        for net in cm.getAllNetworks():
-            caps = cm.getNetworkCapabilities(net)
-            props = cm.getLinkProperties(net)
-            if caps is None or props is None:
-                continue
-            iface = str(props.getInterfaceName())
-            seen.append(iface)
-            if caps.hasTransport(caps_class.TRANSPORT_ETHERNET):
-                candidates.append((iface, net))
-        if not candidates:
-            raise OSError("Ethernet indisponivel no Android; interfaces: " + ", ".join(seen))
-        candidates.sort(key=lambda item: item[0] != "eth0")
-        iface, net = candidates[0]
-        # fromFd duplicates the descriptor; closing the duplicate preserves
-        # the original Python socket and its per-socket network binding.
-        pfd = pfd_class.fromFd(sock.fileno())
-        try:
-            net.bindSocket(pfd.getFileDescriptor())
-        finally:
-            pfd.close()
-        self.log("PF6000: socket vinculado a Ethernet " + iface)
-
     def _connect_once(self) -> bool:
         with self.lock:
             ip = self.ip
@@ -840,7 +806,7 @@ class OpenProtocolClient:
             self.log(f"Conectando no PF6000 {ip}:{port}...")
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(4)
-            self._bind_ethernet(sock)
+            self.log("PF6000: TCP original, roteamento padrão Android")
             sock.connect((ip, int(port)))
             sock.settimeout(1)
             with self.lock:
@@ -1786,7 +1752,7 @@ class TorquePF6000App(App):
         auto = bool(getattr(self, "cfg_auto_reconnect", True))
         box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
         box.add_widget(Label(text="Somente fora de produção, com manutenção.\nTeste uma etapa por vez e verifique o controlador.", halign="center"))
-        popup = Popup(title="V0.1.8 - Diagnóstico PF6000", content=box, size_hint=(0.9, 0.85))
+        popup = Popup(title="V0.1.9 - Conexão TCP original", content=box, size_hint=(0.9, 0.85))
         def iniciar(mode):
             popup.dismiss()
             self.client.start(ip, port, rev0060, rev0062, False, mode)
