@@ -683,6 +683,7 @@ class OpenProtocolClient:
         self.rev_0060 = "001"
         self.rev_0062 = "001"
         self.auto_reconnect = False
+        self.diagnostic_mode = "tcp"
         self.sock: Optional[socket.socket] = None
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
@@ -718,7 +719,9 @@ class OpenProtocolClient:
                 "last_error": self.last_error,
             }
 
-    def start(self, ip: str, port: int, rev_0060: str, rev_0062: str, auto_reconnect: bool):
+    def start(self, ip: str, port: int, rev_0060: str, rev_0062: str, auto_reconnect: bool, mode: str = "tcp"):
+        if mode not in {"tcp", "handshake", "results"}:
+            raise ValueError("Modo de diagnóstico inválido")
         if self.thread and self.thread.is_alive():
             self.log("Aguarde o encerramento da sessão anterior.")
             return
@@ -727,7 +730,8 @@ class OpenProtocolClient:
             self.port = int(port)
             self.rev_0060 = str(rev_0060).zfill(3)
             self.rev_0062 = str(rev_0062).zfill(3)
-            self.auto_reconnect = False  # 0.1.7: somente tentativa manual
+            self.auto_reconnect = False  # somente tentativa manual
+            self.diagnostic_mode = mode
             self.desired_connected = True
             self.last_error = ""
 
@@ -763,7 +767,8 @@ class OpenProtocolClient:
         self.emit("status", self.status_snapshot())
 
     def _send_mid(self, mid: str, rev: str = "001", data: str = "") -> bool:
-        if mid not in {"0001", "0060", "0062", "9999"}:
+        allowed = {"tcp": set(), "handshake": {"0001"}, "results": {"0001", "0060", "0062", "9999"}}
+        if mid not in allowed[self.diagnostic_mode] or data:
             self.log("MID bloqueado: " + mid)
             return False
         with self.lock:
@@ -846,8 +851,11 @@ class OpenProtocolClient:
                 self.connected_tcp = True
                 self.connected_open = False
                 self.reconnecting = False
-            self.log(f"TCP CONECTADO. IP local: {sock.getsockname()[0]}")
+            self.log(f"TCP CONECTADO. IP local: {sock.getsockname()[0]}; modo: {self.diagnostic_mode}")
             self.emit("status", self.status_snapshot())
+            if self.diagnostic_mode == "tcp":
+                self.log("Diagnóstico TCP: nenhum MID será enviado.")
+                return True
             if not self._send_mid("0001", "006"):
                 self._close_socket()
                 return False
@@ -892,6 +900,7 @@ class OpenProtocolClient:
             self.connected_tcp = False
             self.connected_open = False
             self.reconnecting = False
+            self.desired_connected = False
         self.emit("status", self.status_snapshot())
         self.log("Gerenciador de conexão finalizado.")
 
@@ -909,6 +918,22 @@ class OpenProtocolClient:
             if not desired or not sock:
                 break
             now = time.monotonic()
+            if self.diagnostic_mode == "tcp":
+                if now - started >= 15:
+                    self.log("Diagnóstico TCP concluído: 15 s sem enviar MID.")
+                    break
+                try:
+                    data = sock.recv(4096)
+                    if not data:
+                        self.log("Diagnóstico TCP: controlador encerrou a conexão.")
+                        break
+                    self.log(f"Diagnóstico TCP: recebidos {len(data)} bytes; sem resposta.")
+                except socket.timeout:
+                    pass
+                except OSError as e:
+                    self.log(f"Diagnóstico TCP: {e}")
+                    break
+                continue
             if (not subscribed and now - started >= 10) or now - last_rx >= 25:
                 self.log("Sessão sem resposta; encerrando sem reconexão automática.")
                 break
@@ -933,6 +958,9 @@ class OpenProtocolClient:
                     self.emit("status", self.status_snapshot())
                     self.log(f"RECEBIDO MID {mid}")
                     if mid == "0002":
+                        if self.diagnostic_mode == "handshake":
+                            self.log("Diagnóstico MID 0001: resposta 0002 recebida; encerrando sem assinatura.")
+                            return
                         if subscribed:
                             continue
                         subscribed = True
@@ -948,6 +976,9 @@ class OpenProtocolClient:
                         self.log("Painel recusou MID; sessão encerrada sem nova tentativa.")
                         return
                     elif mid == "0061":
+                        if self.diagnostic_mode != "results":
+                            self.log("Resultado inesperado no diagnóstico; encerrando sem ACK.")
+                            return
                         self.log("Resultado de aperto recebido.")
                         if not self._send_mid("0062", rev_ack):
                             return
@@ -1753,7 +1784,20 @@ class TorquePF6000App(App):
         rev0060 = getattr(self, "cfg_rev0060", "001")
         rev0062 = getattr(self, "cfg_rev0062", "001")
         auto = bool(getattr(self, "cfg_auto_reconnect", True))
-        self.client.start(ip, port, rev0060, rev0062, auto)
+        box = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
+        box.add_widget(Label(text="Somente fora de produção, com manutenção.\nTeste uma etapa por vez e verifique o controlador.", halign="center"))
+        popup = Popup(title="V0.1.8 - Diagnóstico PF6000", content=box, size_hint=(0.9, 0.85))
+        def iniciar(mode):
+            popup.dismiss()
+            self.client.start(ip, port, rev0060, rev0062, False, mode)
+        for titulo, modo in [("1 - TCP apenas (15 s, sem MID)", "tcp"), ("2 - Open Protocol (somente MID 0001)", "handshake"), ("3 - Receber torques (teste supervisionado)", "results")]:
+            btn = Button(text=titulo)
+            btn.bind(on_release=lambda _, m=modo: iniciar(m))
+            box.add_widget(btn)
+        cancelar = Button(text="Cancelar")
+        cancelar.bind(on_release=lambda *_: popup.dismiss())
+        box.add_widget(cancelar)
+        popup.open()
 
     def select_position(self, p: str):
         if self.ciclo_em_reset or self.ciclo_salvo:
