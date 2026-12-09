@@ -682,7 +682,7 @@ class OpenProtocolClient:
         self.port = DEFAULT_PORT
         self.rev_0060 = "001"
         self.rev_0062 = "001"
-        self.auto_reconnect = True
+        self.auto_reconnect = False
         self.sock: Optional[socket.socket] = None
         self.thread: Optional[threading.Thread] = None
         self.lock = threading.Lock()
@@ -719,12 +719,15 @@ class OpenProtocolClient:
             }
 
     def start(self, ip: str, port: int, rev_0060: str, rev_0062: str, auto_reconnect: bool):
+        if self.thread and self.thread.is_alive():
+            self.log("Aguarde o encerramento da sessão anterior.")
+            return
         with self.lock:
             self.ip = ip.strip()
             self.port = int(port)
             self.rev_0060 = str(rev_0060).zfill(3)
             self.rev_0062 = str(rev_0062).zfill(3)
-            self.auto_reconnect = bool(auto_reconnect)
+            self.auto_reconnect = False  # 0.1.7: somente tentativa manual
             self.desired_connected = True
             self.last_error = ""
 
@@ -760,6 +763,9 @@ class OpenProtocolClient:
         self.emit("status", self.status_snapshot())
 
     def _send_mid(self, mid: str, rev: str = "001", data: str = "") -> bool:
+        if mid not in {"0001", "0060", "0062", "9999"}:
+            self.log("MID bloqueado: " + mid)
+            return False
         with self.lock:
             sock = self.sock
         if not sock:
@@ -833,13 +839,18 @@ class OpenProtocolClient:
             sock.connect((ip, int(port)))
             sock.settimeout(1)
             with self.lock:
+                if not self.desired_connected:
+                    sock.close()
+                    return False
                 self.sock = sock
                 self.connected_tcp = True
                 self.connected_open = False
                 self.reconnecting = False
             self.log(f"TCP CONECTADO. IP local: {sock.getsockname()[0]}")
             self.emit("status", self.status_snapshot())
-            self._send_mid("0001", "006")
+            if not self._send_mid("0001", "006"):
+                self._close_socket()
+                return False
             return True
         except Exception as e:
             with self.lock:
@@ -886,7 +897,10 @@ class OpenProtocolClient:
 
     def _reader_loop(self):
         buffer = b""
-        last_keepalive = time.time()
+        started = time.monotonic()
+        last_activity = started
+        last_rx = started
+        subscribed = False
         while True:
             with self.lock:
                 desired = self.desired_connected
@@ -894,14 +908,20 @@ class OpenProtocolClient:
                 rev_ack = self.rev_0062
             if not desired or not sock:
                 break
-            if time.time() - last_keepalive >= 10:
-                self._send_mid("9999", "001")
-                last_keepalive = time.time()
+            now = time.monotonic()
+            if (not subscribed and now - started >= 10) or now - last_rx >= 25:
+                self.log("Sessão sem resposta; encerrando sem reconexão automática.")
+                break
+            if subscribed and now - last_activity >= 10:
+                if not self._send_mid("9999", "001"):
+                    break
+                last_activity = now
             try:
                 data = sock.recv(4096)
                 if not data:
                     self.log("Conexão encerrada pelo painel.")
                     break
+                last_rx = last_activity = time.monotonic()
                 raw = buffer + data
                 frames, buffer = split_frames(raw)
                 for fb in frames:
@@ -913,6 +933,9 @@ class OpenProtocolClient:
                     self.emit("status", self.status_snapshot())
                     self.log(f"RECEBIDO MID {mid}")
                     if mid == "0002":
+                        if subscribed:
+                            continue
+                        subscribed = True
                         with self.lock:
                             self.connected_open = True
                         self.emit("status", self.status_snapshot())
@@ -922,13 +945,16 @@ class OpenProtocolClient:
                     elif mid == "0005":
                         self.log("Painel aceitou comando.")
                     elif mid == "0004":
-                        self.log("Painel recusou algum MID. Teste outra REV do 0060.")
+                        self.log("Painel recusou MID; sessão encerrada sem nova tentativa.")
+                        return
                     elif mid == "0061":
                         self.log("Resultado de aperto recebido.")
-                        self._send_mid("0062", rev_ack)
+                        if not self._send_mid("0062", rev_ack):
+                            return
                         self.emit("result_frame", frame)
                     elif mid == "9999":
-                        self._send_mid("9999", "001")
+                        # Resposta ao keepalive do cliente: nunca ecoar novamente.
+                        pass
             except socket.timeout:
                 continue
             except OSError as e:
@@ -1577,7 +1603,9 @@ class TorquePF6000App(App):
         add("Porta PF6000", self.w_cfg_port)
         add("REV 0060", self.w_cfg_rev0060)
         add("REV 0062", self.w_cfg_rev0062)
-        add("Auto-reconectar", self.w_cfg_auto_reconnect)
+        self.w_cfg_auto_reconnect.active = False
+        self.w_cfg_auto_reconnect.disabled = True
+        add("Auto-reconectar (bloqueado no teste)", self.w_cfg_auto_reconnect)
         add("Usar OK/NOK painel", self.w_cfg_panel_status)
         add("Modelo", self.w_cfg_modelo)
         add("Torque mínimo", self.w_cfg_tmin)
